@@ -22,8 +22,9 @@ chmod 755 /app/slack/slack
 mkdir -p /app/lib/slack-native
 cp -a "$O/native/." /app/lib/slack-native/
 
-# 3) install-time hook
+# 3) install-time hook, and the "Launch at login" bridge (see slack-autostart)
 install -D -m 755 apply_extra /app/bin/apply_extra
+install -D -m 755 slack-autostart /app/bin/slack-autostart
 
 # 4) launcher. Chromium's sandbox stays ON: the setuid chrome-sandbox can't work
 #    inside flatpak, so zypak (built in the zypak module) redirects Chromium's
@@ -32,11 +33,15 @@ install -D -m 755 apply_extra /app/bin/apply_extra
 #    TMPDIR: the per-process sandboxes don't share /tmp, so point it at the app's cache.
 #    WebRtcPipeWireCamera: use the camera through PipeWire + the xdg camera portal,
 #    so no --device=all is needed (see pw-camera-filter for the Apple camera fix).
+#    slack-autostart: runs beside Slack (it follows $$, which the exec hands to
+#    Slack) and turns Slack's in-sandbox autostart symlink into a Background-portal
+#    request, so "Launch at login" works.
 cat > /app/bin/slack <<'LAUNCHER'
 #!/bin/sh
 export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 XDG_DOWNLOAD_DIR="$(xdg-user-dir DOWNLOAD 2>/dev/null || true)"
 [ -n "$XDG_DOWNLOAD_DIR" ] && export XDG_DOWNLOAD_DIR
+/app/bin/slack-autostart $$ </dev/null &
 exec zypak-wrapper /app/slack/slack --enable-features=WebRtcPipeWireCamera "$@"
 LAUNCHER
 chmod 755 /app/bin/slack

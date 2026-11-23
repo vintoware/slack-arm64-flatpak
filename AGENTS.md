@@ -77,6 +77,23 @@ apple-isp nodes it drops `EnumFormat` entries with a width that isn't 64-aligned
 off with `SLACK_PW_CAMERA_FILTER=0`. If another camera driver pads rows, extend
 `driver_pads_rows()`.
 
+## Launch at login: `slack-autostart` + the Background portal
+Slack's "Launch at login" symlinks `$XDG_CONFIG_HOME/autostart/slack.desktop` to
+`/usr/share/applications/slack.desktop`, and reads the setting back with `existsSync()`.
+In the flatpak that config dir is `~/.var/app/<id>/config`, which the session never
+reads, and the link target doesn't exist. So nothing starts at login, and the box
+shows unticked again. The launcher starts `/app/bin/slack-autostart $$`, a Python + Gio
+helper that exits with Slack. It watches that path and:
+- replaces Slack's dangling symlink with a regular file. Slack then sees the setting
+  as on, and can `unlink` it when it is turned off.
+- mirrors the state through `org.freedesktop.portal.Background.RequestBackground`
+  (`autostart`, `commandline: ["slack"]`). The portal writes or removes the host's
+  `~/.config/autostart/<id>.desktop`.
+`$XDG_CONFIG_HOME/slack-flatpak-autostart` records what the portal last accepted.
+The portal is only called on a change, so someone who never ticks the box never gets
+a background-permission prompt. Don't "fix" this with `--filesystem=xdg-config/autostart`.
+Slack would just write the same in-sandbox symlink there.
+
 ## Publishing (`.github/workflows/build.yml`)
 This repo only builds. Hosting, signing and Pages are handled by the separate
 [`vintoware/flatpak-repo`](https://github.com/vintoware/flatpak-repo):

@@ -47,6 +47,7 @@
         { "type": "file", "path": "slack-overlay.tar.xz" },
         { "type": "file", "path": "slack-install.sh" },
         { "type": "file", "path": "apply_extra" },
+        { "type": "file", "path": "slack-autostart" },
         { "type": "file", "path": "metainfo.xml" },
         {
           "type": "file",

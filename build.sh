@@ -154,11 +154,12 @@ rm -rf "$FP_DIR/repo" "$FP_DIR/build-dir" 2>/dev/null || true   # may be root-ow
 cp -f "$HERE/manifest/com.slack.Slack.json" "$FP_DIR/manifest.json"
 cp -f "$HERE/manifest/slack-install.sh"     "$FP_DIR/slack-install.sh"
 cp -f "$HERE/manifest/apply_extra"          "$FP_DIR/apply_extra"
+cp -f "$HERE/manifest/slack-autostart"      "$FP_DIR/slack-autostart"
 cp -f "$HERE/manifest/metainfo.xml"         "$FP_DIR/metainfo.xml"
 rm -rf "$FP_DIR/pw-camera-filter" && cp -a "$HERE/manifest/pw-camera-filter" "$FP_DIR/pw-camera-filter"
 cp -f "$HERE/build-flatpak.sh"              "$FP_DIR/build-flatpak.sh"
 cp -f "$OVERLAY"                            "$FP_DIR/slack-overlay.tar.xz"
-chmod +x "$FP_DIR/slack-install.sh" "$FP_DIR/build-flatpak.sh" "$FP_DIR/apply_extra"
+chmod +x "$FP_DIR/slack-install.sh" "$FP_DIR/build-flatpak.sh" "$FP_DIR/apply_extra" "$FP_DIR/slack-autostart"
 # Render runtime/app-id + the extra-data description into the staged files.
 for f in manifest.json slack-install.sh apply_extra metainfo.xml; do
   sed -i \

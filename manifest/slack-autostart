@@ -1,0 +1,200 @@
+#!/usr/bin/python3
+#
+# slack-autostart: makes Slack's "Launch at login" setting work inside the flatpak.
+#
+# Slack turns the setting on by symlinking
+#   $XDG_CONFIG_HOME/autostart/slack.desktop -> /usr/share/applications/slack.desktop
+# and reads it back with existsSync(), which follows the symlink. In the flatpak,
+# XDG_CONFIG_HOME is ~/.var/app/<id>/config, which the session never reads, and the
+# link target doesn't exist in the sandbox. So login never starts Slack and the
+# checkbox shows unticked again on the next launch.
+#
+# The launcher starts this helper next to Slack. It watches that path, and
+#  - replaces Slack's dangling symlink with a regular file, so Slack's existsSync()
+#    (and so the checkbox) sees it, and a later untick can unlink it;
+#  - mirrors the state to the host through the xdg Background portal
+#    (RequestBackground autostart=true/false). The portal writes or removes
+#    ~/.config/autostart/<app id>.desktop with Exec=flatpak run ... slack.
+#
+# Usage: slack-autostart PID   (watches until PID exits; PID is the launcher's $$,
+#                               which becomes Slack after its exec)
+#
+import fcntl
+import os
+import random
+import sys
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+APP_ID = os.environ.get("FLATPAK_ID", "com.slack.Slack")
+CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+AUTOSTART_DIR = os.path.join(CONFIG, "autostart")
+ENTRY = os.path.join(AUTOSTART_DIR, "slack.desktop")
+# What the portal last accepted. Kept so a user who never enables the setting
+# never sees a background-permission prompt.
+STATE = os.path.join(CONFIG, "slack-flatpak-autostart")
+
+
+def log(msg):
+    print(f"slack-autostart: {msg}", file=sys.stderr, flush=True)
+
+
+def portal_state():
+    return os.path.exists(STATE)
+
+
+def set_portal_state(enabled):
+    if enabled:
+        with open(STATE, "w") as f:
+            f.write("autostart enabled via the Background portal\n")
+    elif os.path.exists(STATE):
+        os.unlink(STATE)
+
+
+def entry_contents():
+    try:
+        with open(f"/app/share/applications/{APP_ID}.desktop") as f:
+            body = f.read()
+    except OSError:
+        body = "[Desktop Entry]\nType=Application\nName=Slack\nExec=slack\n"
+    return ("# Marker for Slack's \"Launch at login\" setting inside the flatpak.\n"
+            "# The real autostart entry is ~/.config/autostart/" + APP_ID + ".desktop,\n"
+            "# managed through the Background portal by /app/bin/slack-autostart.\n" + body)
+
+
+def materialize_entry():
+    """Swap Slack's dangling symlink for a regular file Slack can see."""
+    if not os.path.islink(ENTRY):
+        return
+    tmp = ENTRY + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(entry_contents())
+    os.replace(tmp, ENTRY)
+
+
+class Bridge:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.busy = False      # a portal request is in flight
+        self.dirty = False     # state changed while it was
+
+    def sync(self):
+        try:
+            materialize_entry()
+        except OSError as e:
+            log(f"cannot replace {ENTRY}: {e}")
+        want = os.path.lexists(ENTRY)
+        if want == portal_state():
+            return
+        if self.busy:
+            self.dirty = True
+            return
+        self.request(want)
+
+    def request(self, want):
+        token = f"slack_autostart_{random.randrange(1 << 30)}"
+        sender = self.bus.get_unique_name()[1:].replace(".", "_")
+        handle = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+        sub = None
+
+        def on_response(_bus, _sender, _path, _iface, _signal, params, *_):
+            self.bus.signal_unsubscribe(sub)
+            code, results = params.unpack()
+            granted = bool(results.get("autostart", False))
+            if code == 0:
+                set_portal_state(granted)
+                log(f"login autostart {'enabled' if granted else 'disabled'}")
+                if want and not granted:
+                    log("the portal refused autostart (background permission denied?)")
+            else:
+                log(f"portal request {'cancelled' if code == 1 else 'failed'} ({code})")
+            self.done()
+
+        sub = self.bus.signal_subscribe(
+            "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request",
+            "Response", handle, None, Gio.DBusSignalFlags.NONE, on_response)
+        options = {
+            "handle_token": GLib.Variant("s", token),
+            "reason": GLib.Variant("s", "Launch Slack at login"),
+            "autostart": GLib.Variant("b", want),
+            "commandline": GLib.Variant("as", ["slack"]),
+            "dbus-activatable": GLib.Variant("b", False),
+        }
+
+        def on_called(bus, res):
+            try:
+                bus.call_finish(res)
+            except GLib.Error as e:
+                self.bus.signal_unsubscribe(sub)
+                log(f"Background portal unavailable: {e.message}")
+                self.done()
+
+        self.busy = True
+        self.bus.call(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Background", "RequestBackground",
+            GLib.Variant("(sa{sv})", ("", options)), None,
+            Gio.DBusCallFlags.NONE, -1, None, on_called)
+
+    def done(self):
+        self.busy = False
+        if self.dirty:
+            self.dirty = False
+            self.sync()
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: slack-autostart PID")
+    pid = int(sys.argv[1])
+
+    # One watcher per sandbox session: a second `slack` (e.g. a slack:// link)
+    # hands off to the running instance, which already has one.
+    rundir = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "app", APP_ID)
+    if not os.path.isdir(rundir):
+        rundir = CONFIG
+    lock = open(os.path.join(rundir, "slack-autostart.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+
+    os.makedirs(AUTOSTART_DIR, exist_ok=True)
+    loop = GLib.MainLoop()
+    bridge = Bridge()
+
+    monitor = Gio.File.new_for_path(AUTOSTART_DIR).monitor_directory(
+        Gio.FileMonitorFlags.WATCH_MOVES, None)
+    pending = []
+
+    def on_change(_m, f, other, _event):
+        names = {f.get_basename(), other.get_basename() if other else None}
+        if "slack.desktop" in names and not pending:
+            # Coalesce the burst of events from one change.
+            pending.append(GLib.timeout_add(200, lambda: (pending.clear(), bridge.sync())[-1]))
+
+    monitor.connect("changed", on_change)
+    bridge.sync()
+
+    # Exit with Slack.
+    try:
+        pidfd = os.pidfd_open(pid)
+        GLib.io_add_watch(GLib.IOChannel.unix_new(pidfd), GLib.PRIORITY_DEFAULT,
+                          GLib.IOCondition.IN, lambda *_: (loop.quit(), False)[-1])
+    except (AttributeError, OSError):
+        def alive():
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                loop.quit()
+                return False
+        GLib.timeout_add_seconds(5, alive)
+
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

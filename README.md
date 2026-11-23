@@ -206,6 +206,9 @@ would otherwise show sheared. See AGENTS.md.
 - **Screen share** (Slack "Share Screen") depends on the Wayland/X11 screencast
   portal — the least reliable sandboxed feature. Audio/video calls work.
 - **Tray** needs a StatusNotifierWatcher (GNOME "App Indicator" ext, KDE, Xfce…).
+- **Launch at login** goes through the xdg Background portal. The desktop may ask
+  once whether Slack may run in the background. Saying no leaves the setting with
+  no effect.
 - Building the Flatpak in Docker needs unprivileged user namespaces.
 
 ## Troubleshooting
